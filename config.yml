@@ -1,0 +1,57 @@
+prefix: "&8[&6Ashen&8] &7"
+
+# Ek player ke inventory me itne relics hi active rehte hain (Ashen Crown limit me nahi ginta).
+max-relics: 2
+
+ritual:
+  # Craft ritual itne second chalta hai, beech me hilna nahi hai.
+  seconds: 30
+  max-move-distance: 3
+  broadcast-craft: true
+
+# Recipe format: MATERIAL:amount  (ingredients ritual ke end me inventory se kat te hain)
+# Ingredients sirf main inventory (36 slots) me gine jate hain. Shortcut-able items (blaze rod, gunpowder, TNT, string, golden apple...) jaan boojh ke nahi rakhe.
+relics:
+  ember_heart:
+    enabled: true
+    cooldown-seconds: 60
+    ring-seconds: 5
+    ring-radius: 4.0
+    ring-fire-ticks: 60
+    recipe: [MAGMA_BLOCK:64, GLOWSTONE:64, GHAST_TEAR:8, CRYING_OBSIDIAN:16, NETHERITE_SCRAP:4]
+  ashen_totem:
+    enabled: true
+    revive-hearts: 3
+    recipe: [TOTEM_OF_UNDYING:2, NETHERITE_INGOT:4, ECHO_SHARD:8, SCULK_CATALYST:4, WITHER_SKELETON_SKULL:2]
+  cinder_compass:
+    enabled: true
+    cooldown-seconds: 300
+    track-seconds: 10
+    # 0 = unlimited range
+    max-range: 0
+    recipe: [RECOVERY_COMPASS:1, DIAMOND_BLOCK:8, LODESTONE:1, SCULK_SHRIEKER:2, ECHO_SHARD:6]
+  phoenix_feather:
+    enabled: true
+    # Itni ya isse zyada fall damage ho tabhi feather use hota hai
+    min-fall-damage: 4.0
+    bounce-velocity: 1.1
+    recipe: [FEATHER:64, PHANTOM_MEMBRANE:32, GHAST_TEAR:12, HEART_OF_THE_SEA:1, NETHERITE_INGOT:1]
+  veil_of_ash:
+    enabled: true
+    cooldown-seconds: 120
+    duration-seconds: 8
+    recipe: [PHANTOM_MEMBRANE:32, ENDER_PEARL:16, SHULKER_SHELL:4, ECHO_SHARD:4]
+  soul_shard:
+    enabled: true
+    # Shard ke alawa itne aur relics maut pe bachte hain
+    protect-other-relics: 1
+    recipe: [NETHERITE_INGOT:2, SOUL_SAND:64, WITHER_SKELETON_SKULL:1, ECHO_SHARD:2, DIAMOND_BLOCK:2]
+  blast_charm:
+    enabled: true
+    cooldown-seconds: 45
+    radius: 5.0
+    strength: 1.6
+    recipe: [HEAVY_CORE:1, CREEPER_HEAD:1, OBSIDIAN:64, CRYING_OBSIDIAN:16, NETHERITE_SCRAP:4, DIAMOND_BLOCK:4]
+  ashen_crown:
+    enabled: true
+    recipe: [NETHER_STAR:3, NETHERITE_BLOCK:1, DIAMOND_BLOCK:32, TOTEM_OF_UNDYING:3, DRAGON_HEAD:1, ELYTRA:1]
