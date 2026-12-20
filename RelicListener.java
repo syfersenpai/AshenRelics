@@ -64,7 +64,7 @@ public final class RelicListener implements Listener {
         if (!(e.getEntity() instanceof Player)) return;
         Player p = (Player) e.getEntity();
 
-        // Phoenix Feather: badi fall damage cancel + bounce
+        // Phoenix Feather: cancel a big fall and bounce
         if (e.getCause() == EntityDamageEvent.DamageCause.FALL && pl.isActive(p, Relic.PHOENIX_FEATHER)) {
             double min = pl.num(Relic.PHOENIX_FEATHER, "min-fall-damage", 4.0);
             if (e.getFinalDamage() >= min && pl.consume(p, Relic.PHOENIX_FEATHER)) {
@@ -73,12 +73,12 @@ public final class RelicListener implements Listener {
                 p.setVelocity(new Vector(0, pl.num(Relic.PHOENIX_FEATHER, "bounce-velocity", 1.1), 0));
                 p.getWorld().spawnParticle(Particle.FLAME, p.getLocation(), 40, 0.4, 0.2, 0.4, 0.05);
                 p.getWorld().playSound(p.getLocation(), Sound.ENTITY_BLAZE_SHOOT, 1f, 1.5f);
-                pl.msg(p, "&ePhoenix Feather ne tumhe bacha liya!");
+                pl.msg(p, "&eThe Phoenix Feather saved you!");
                 return;
             }
         }
 
-        // Ashen Totem: maut se bachao
+        // Ashen Totem: save from a fatal hit
         if (p.getHealth() - e.getFinalDamage() > 0) return;
         if (!pl.isActive(p, Relic.ASHEN_TOTEM)) return;
         if (!pl.consume(p, Relic.ASHEN_TOTEM)) return;
@@ -93,7 +93,7 @@ public final class RelicListener implements Listener {
         p.addPotionEffect(new PotionEffect(PotionEffectType.ABSORPTION, 100, 1));
         p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 60, 0.5, 0.8, 0.5, 0.3);
         p.getWorld().playSound(p.getLocation(), Sound.ITEM_TOTEM_USE, 1f, 1f);
-        Bukkit.broadcast(AshenRelics.c("&7" + p.getName() + " ko &8Ashen Totem &7ne maut se bacha liya, totem raakh ho gaya."));
+        Bukkit.broadcast(AshenRelics.c("&7" + p.getName() + " was saved from death by an &8Ashen Totem&7. It crumbled to ash."));
     }
 
     @EventHandler(ignoreCancelled = true)
@@ -148,6 +148,7 @@ public final class RelicListener implements Listener {
 
     @EventHandler
     public void onJoin(PlayerJoinEvent e) {
+        pl.showRitualBars(e.getPlayer());
         returnKept(e.getPlayer());
     }
 
@@ -155,7 +156,7 @@ public final class RelicListener implements Listener {
         List<ItemStack> l = kept.remove(p.getUniqueId());
         if (l == null || !p.isOnline()) return;
         for (ItemStack it : l) pl.giveItem(p, it);
-        pl.msg(p, "&7Soulbound Shard ne tumhare relics bacha liye.");
+        pl.msg(p, "&7Your Soulbound Shard kept your relics safe.");
     }
 
     @EventHandler
@@ -163,7 +164,7 @@ public final class RelicListener implements Listener {
         pl.onQuit(e.getPlayer());
     }
 
-    // ---- Crown ground par: gayab na ho
+    // ---- Crown on the ground: never despawns
 
     @EventHandler
     public void onItemSpawn(ItemSpawnEvent e) {

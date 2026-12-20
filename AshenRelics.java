@@ -1,5 +1,6 @@
 package com.ashen.relics;
 
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextColor;
@@ -63,6 +64,8 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         Relic relic;
         Location start;
         BukkitTask task;
+        BossBar bar;
+        int stage = -1;
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -81,7 +84,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             cmd.setTabCompleter(this);
         }
         startTicker();
-        getLogger().info("AshenRelics chalu ho gaya.");
+        getLogger().info("AshenRelics enabled.");
     }
 
     @Override
@@ -111,11 +114,16 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         return getConfig().getBoolean("relics." + r.id + ".enabled", true);
     }
 
+    /** Formats seconds as m:ss, for example 900 becomes 15:00. */
+    private static String fmt(int s) {
+        return (s / 60) + ":" + String.format("%02d", s % 60);
+    }
+
     private void saveData() {
         try {
             data.save(dataFile);
         } catch (IOException ex) {
-            getLogger().warning("data.yml save nahi hui: " + ex.getMessage());
+            getLogger().warning("Could not save data.yml: " + ex.getMessage());
         }
     }
 
@@ -167,7 +175,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         return data.getString("crown-id") != null;
     }
 
-    /** Pehle max-relics tak ke relics active hote hain (inventory order me). */
+    /** Only the first max-relics relics (in inventory order) are active. */
     public List<Relic> activeRelics(Player p) {
         int max = getConfig().getInt("max-relics", 2);
         int counted = 0;
@@ -188,7 +196,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         return activeRelics(p).contains(r);
     }
 
-    /** Pehla matching relic item inventory se hata deta hai. */
+    /** Removes the first matching relic item from the inventory. */
     public boolean consume(Player p, Relic r) {
         ItemStack[] inv = p.getInventory().getContents();
         for (int i = 0; i < inv.length; i++) {
@@ -229,8 +237,8 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
     public void use(Player p, Relic r) {
         if (!enabled(r)) return;
         if (!isActive(p, r)) {
-            msg(p, "&cEk time pe sirf " + getConfig().getInt("max-relics", 2)
-                    + " relics active rehte hain. Ye abhi active nahi hai.");
+            msg(p, "&cOnly " + getConfig().getInt("max-relics", 2)
+                    + " relics can be active at a time. This one is inactive right now.");
             return;
         }
         long left = cooldownLeft(p, r);
@@ -294,12 +302,12 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             }
         }
         if (best == null) {
-            msg(p, "&cIs world me paas me koi player nahi mila.");
+            msg(p, "&cNo players found nearby in this world.");
             return false;
         }
         final Player target = best;
         final int secs = (int) num(Relic.CINDER_COMPASS, "track-seconds", 10);
-        msg(target, "&cKoi tumhe &6Cinder Compass &cse track kar raha hai!");
+        msg(target, "&cSomeone is hunting you with a &6Cinder Compass&c!");
         new BukkitRunnable() {
             int ticks = 0;
 
@@ -335,7 +343,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         p.getWorld().playSound(p.getLocation(), Sound.ENTITY_PHANTOM_FLAP, 1f, 0.6f);
         BukkitTask t = Bukkit.getScheduler().runTaskLater(this, () -> endVeil(p), secs * 20L);
         veiled.put(p.getUniqueId(), t);
-        p.sendActionBar(c("&7Veil of Ash: " + secs + "s ke liye invisible"));
+        p.sendActionBar(c("&7Veil of Ash: invisible for " + secs + "s"));
         return true;
     }
 
@@ -410,7 +418,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                 if (newHolder != null && !newHolder.equals(crownHolder)) {
                     Player h = Bukkit.getPlayer(newHolder);
                     if (h != null) {
-                        Bukkit.broadcast(c("&6&l👑 " + h.getName() + " ke paas ab &e&lAshen Crown &6&lhai!"));
+                        Bukkit.broadcast(c("&6&l👑 " + h.getName() + " now holds the &e&lAshen Crown&6&l!"));
                     }
                 }
                 crownHolder = newHolder;
@@ -426,7 +434,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             String[] a = s.split(":");
             Material mat = Material.matchMaterial(a[0].trim());
             if (mat == null) {
-                getLogger().warning("Galat material recipe me: " + s);
+                getLogger().warning("Invalid material in recipe: " + s);
                 continue;
             }
             int n = 1;
@@ -474,8 +482,62 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
     }
 
     public void cancelRitual(UUID id) {
+        endRitual(id, false);
+    }
+
+    private void endRitual(UUID id, boolean completed) {
         Ritual r = rituals.remove(id);
-        if (r != null && r.task != null) r.task.cancel();
+        if (r == null) return;
+        if (r.task != null) r.task.cancel();
+        if (r.bar != null) {
+            for (Player o : Bukkit.getOnlinePlayers()) o.hideBossBar(r.bar);
+            if (!completed) {
+                Bukkit.broadcast(c("&7The &6" + r.relic.display + " &7ritual was cancelled."));
+            }
+        }
+    }
+
+    /** Shows the boss bars of running rituals to a player who just joined. */
+    public void showRitualBars(Player p) {
+        for (Ritual r : rituals.values()) {
+            if (r.bar != null) p.showBossBar(r.bar);
+        }
+    }
+
+    private static String dimensionName(org.bukkit.World w) {
+        return switch (w.getEnvironment()) {
+            case NORMAL -> "Overworld";
+            case NETHER -> "Nether";
+            case THE_END -> "The End";
+            default -> w.getName();
+        };
+    }
+
+    /** Boss bar: only Y at the start, X and Y at xyAt seconds left, full X Y Z (also in chat) at fullAt seconds left. */
+    private void updateRitualBar(Player p, Ritual rt, int left, int total, int xyAt, int fullAt, boolean showName) {
+        int stage = left <= fullAt ? 2 : (left <= xyAt ? 1 : 0);
+        Location s = rt.start;
+        String where;
+        if (stage == 0) {
+            where = "&7Y: &e" + s.getBlockY();
+        } else if (stage == 1) {
+            where = "&7X: &e" + s.getBlockX() + " &7Y: &e" + s.getBlockY();
+        } else {
+            where = "&7X: &e" + s.getBlockX() + " &7Y: &e" + s.getBlockY() + " &7Z: &e" + s.getBlockZ();
+        }
+        rt.bar.name(c("&6&l" + rt.relic.display + " ritual &8| " + where + " &8| &f" + fmt(left)));
+        float progress = total <= 0 ? 0f : (float) left / total;
+        rt.bar.progress(Math.max(0f, Math.min(1f, progress)));
+        if (stage != rt.stage) {
+            rt.stage = stage;
+            rt.bar.color(stage == 0 ? BossBar.Color.YELLOW : (stage == 1 ? BossBar.Color.PINK : BossBar.Color.RED));
+            if (stage == 2) {
+                String who = showName ? "&e" + p.getName() + "&7's " : "&7A ";
+                Bukkit.broadcast(c("&c&l⚠ " + who + "&6" + rt.relic.display
+                        + " &7ritual is being performed at &eX: " + s.getBlockX() + " Y: " + s.getBlockY()
+                        + " Z: " + s.getBlockZ() + " &7(" + dimensionName(s.getWorld()) + "). &f" + fmt(left) + " &7left!"));
+            }
+        }
     }
 
     public void onQuit(Player p) {
@@ -485,20 +547,20 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
 
     private void startRitual(Player p, Relic r) {
         if (!enabled(r)) {
-            msg(p, "&cYe relic abhi band hai.");
+            msg(p, "&cThis relic is currently disabled.");
             return;
         }
         if (rituals.containsKey(p.getUniqueId())) {
-            msg(p, "&cEk ritual pehle se chal raha hai. &7(/relic cancel)");
+            msg(p, "&cA ritual is already in progress. &7(/relic cancel)");
             return;
         }
         if (r == Relic.ASHEN_CROWN && crownExists()) {
-            msg(p, "&cAshen Crown server me pehle se hai, doosra nahi ban sakta.");
+            msg(p, "&cAn Ashen Crown already exists on the server, a second one cannot be made.");
             return;
         }
         LinkedHashMap<Material, Integer> rec = recipe(r);
         if (rec.isEmpty() || !hasAll(p, rec)) {
-            msg(p, "&cIngredients poore nahi hain. &7/relic recipe " + r.id);
+            msg(p, "&cYou are missing ingredients. &7/relic recipe " + r.id);
             return;
         }
         final int secs = getConfig().getInt("ritual.seconds", 30);
@@ -506,7 +568,15 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         final Ritual rt = new Ritual();
         rt.relic = r;
         rt.start = p.getLocation().clone();
-        msg(p, "&6" + r.display + " &7ritual shuru! &e" + secs + "s &7hilna mat.");
+        final boolean reveal = getConfig().getBoolean("ritual.reveal.enabled", true);
+        final int xyAt = getConfig().getInt("ritual.reveal.xy-at-seconds-left", 600);
+        final int fullAt = getConfig().getInt("ritual.reveal.full-at-seconds-left", 300);
+        final boolean showName = getConfig().getBoolean("ritual.reveal.show-player-name", true);
+        if (reveal) {
+            rt.bar = BossBar.bossBar(c("&6&l" + r.display + " ritual"), 1.0f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
+            for (Player o : Bukkit.getOnlinePlayers()) o.showBossBar(rt.bar);
+        }
+        msg(p, "&6" + r.display + " &7ritual started! Stand still for &e" + fmt(secs) + "&7.");
         rt.task = new BukkitRunnable() {
             int left = secs;
 
@@ -518,7 +588,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                 }
                 Location l = p.getLocation();
                 if (l.getWorld() != rt.start.getWorld() || l.distance(rt.start) > maxd) {
-                    msg(p, "&cTum hil gaye, ritual cancel ho gaya.");
+                    msg(p, "&cYou moved too far, the ritual was cancelled.");
                     cancelRitual(p.getUniqueId());
                     return;
                 }
@@ -527,11 +597,12 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                     Location pl = l.clone().add(Math.cos(a) * 1.5, 0.3 + (secs - left) * 0.02 % 1.8, Math.sin(a) * 1.5);
                     l.getWorld().spawnParticle(Particle.SOUL_FIRE_FLAME, pl, 1, 0, 0, 0, 0);
                 }
+                if (rt.bar != null) updateRitualBar(p, rt, left, secs, xyAt, fullAt, showName);
                 if (left <= 0) {
                     finishRitual(p, rt.relic);
                     return;
                 }
-                p.sendActionBar(c("&6Ritual: &e" + left + "s"));
+                p.sendActionBar(c("&6Ritual: &e" + fmt(left)));
                 left--;
             }
         }.runTaskTimer(this, 0L, 20L);
@@ -539,14 +610,14 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
     }
 
     private void finishRitual(Player p, Relic r) {
-        cancelRitual(p.getUniqueId());
+        endRitual(p.getUniqueId(), true);
         LinkedHashMap<Material, Integer> rec = recipe(r);
         if (r == Relic.ASHEN_CROWN && crownExists()) {
-            msg(p, "&cAshen Crown abhi kisi ne bana liya. Ritual fail.");
+            msg(p, "&cSomeone just created the Ashen Crown. Ritual failed.");
             return;
         }
         if (!hasAll(p, rec)) {
-            msg(p, "&cIngredients ab poore nahi hain. Ritual fail.");
+            msg(p, "&cYou no longer have all the ingredients. Ritual failed.");
             return;
         }
         for (Map.Entry<Material, Integer> e : rec.entrySet()) take(p, e.getKey(), e.getValue());
@@ -554,9 +625,9 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 60, 0.5, 0.8, 0.5, 0.3);
         p.getWorld().playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 0.6f, 1.4f);
         if (getConfig().getBoolean("ritual.broadcast-craft", true)) {
-            Bukkit.broadcast(c("&6" + p.getName() + " &7ne ritual se &e" + r.display + " &7bana liya!"));
+            Bukkit.broadcast(c("&6" + p.getName() + " &7forged the &e" + r.display + " &7through a ritual!"));
         } else {
-            msg(p, "&a" + r.display + " ban gaya!");
+            msg(p, "&a" + r.display + " has been forged!");
         }
     }
 
@@ -576,11 +647,11 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
 
     private void help(CommandSender s) {
         msg(s, "&6Ashen Relics &7commands:");
-        s.sendMessage(c("&e/relic list &7- sab relics"));
+        s.sendMessage(c("&e/relic list &7- list all relics"));
         s.sendMessage(c("&e/relic recipe <relic> &7- ritual ingredients"));
-        s.sendMessage(c("&e/relic craft <relic> &7- ritual shuru karo"));
-        s.sendMessage(c("&e/relic cancel &7- ritual rokna"));
-        s.sendMessage(c("&e/relic crown &7- Crown kiske paas hai"));
+        s.sendMessage(c("&e/relic craft <relic> &7- start the ritual"));
+        s.sendMessage(c("&e/relic cancel &7- cancel your ritual"));
+        s.sendMessage(c("&e/relic crown &7- who holds the Crown"));
         if (s.hasPermission("ashenrelics.admin")) {
             s.sendMessage(c("&c/relic give <player> <relic>"));
             s.sendMessage(c("&c/relic reload  /relic resetcrown"));
@@ -614,7 +685,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             }
             case "craft" -> {
                 if (!(s instanceof Player)) {
-                    msg(s, "&cSirf player use kar sakte hain.");
+                    msg(s, "&cOnly players can use this.");
                     return true;
                 }
                 if (a.length < 2 || Relic.byId(a[1]) == null) {
@@ -628,15 +699,15 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                     Player p = (Player) s;
                     if (rituals.containsKey(p.getUniqueId())) {
                         cancelRitual(p.getUniqueId());
-                        msg(p, "&cRitual cancel kiya.");
+                        msg(p, "&cRitual cancelled.");
                     } else {
-                        msg(p, "&7Koi ritual nahi chal raha.");
+                        msg(p, "&7You have no ritual in progress.");
                     }
                 }
             }
             case "crown" -> {
                 if (crownHolder == null) {
-                    msg(s, "&7Crown abhi kisi online player ke paas nahi hai.");
+                    msg(s, "&7Nobody online holds the Crown right now.");
                 } else {
                     Player h = Bukkit.getPlayer(crownHolder);
                     msg(s, "&6Ashen Crown: &e" + (h == null ? "offline player" : h.getName()));
@@ -644,7 +715,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             }
             case "give" -> {
                 if (!s.hasPermission("ashenrelics.admin")) {
-                    msg(s, "&cPermission nahi hai.");
+                    msg(s, "&cYou do not have permission.");
                     return true;
                 }
                 if (a.length < 3) {
@@ -654,29 +725,29 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                 Player t = Bukkit.getPlayerExact(a[1]);
                 Relic r = Relic.byId(a[2]);
                 if (t == null || r == null) {
-                    msg(s, "&cPlayer ya relic nahi mila.");
+                    msg(s, "&cPlayer or relic not found.");
                     return true;
                 }
                 giveItem(t, createItem(r));
-                msg(s, "&a" + r.display + " &7de diya: " + t.getName());
+                msg(s, "&a" + r.display + " &7given to " + t.getName());
             }
             case "reload" -> {
                 if (!s.hasPermission("ashenrelics.admin")) {
-                    msg(s, "&cPermission nahi hai.");
+                    msg(s, "&cYou do not have permission.");
                     return true;
                 }
                 reloadConfig();
-                msg(s, "&aConfig reload ho gaya.");
+                msg(s, "&aConfig reloaded.");
             }
             case "resetcrown" -> {
                 if (!s.hasPermission("ashenrelics.admin")) {
-                    msg(s, "&cPermission nahi hai.");
+                    msg(s, "&cYou do not have permission.");
                     return true;
                 }
                 data.set("crown-id", null);
                 saveData();
                 crownHolder = null;
-                msg(s, "&aCrown reset. Purane crown items hat jayenge, naya ritual se ban sakta hai.");
+                msg(s, "&aCrown reset. Old crown items will be removed and a new one can be forged by ritual.");
             }
             default -> help(s);
         }

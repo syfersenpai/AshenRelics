@@ -1,21 +1,30 @@
 prefix: "&8[&6Ashen&8] &7"
 
-# Ek player ke inventory me itne relics hi active rehte hain (Ashen Crown limit me nahi ginta).
+# Only this many relics are active per player at a time (the Ashen Crown does not count).
 max-relics: 2
 
 resource-pack:
-  # true karne par relic items "ashenrelics:<id>" item model use karte hain.
-  # Sirf tab on karo jab AshenRelics-Pack.zip server pe lagaya ho, warna missing texture dikhega.
+  # When true, relic items use the "ashenrelics:<id>" item model.
+  # Only enable this once AshenRelics-Pack.zip is installed on the server, otherwise you will see missing textures.
   item-models: false
 
 ritual:
-  # Craft ritual itne second chalta hai, beech me hilna nahi hai.
-  seconds: 30
+  # The craft ritual lasts this many seconds. Players must stand still.
+  seconds: 900
   max-move-distance: 3
   broadcast-craft: true
+  # Location reveal while a ritual runs. Everyone online sees a boss bar.
+  reveal:
+    enabled: true
+    # With this many seconds left, X is revealed next to Y. Before that only Y is shown.
+    xy-at-seconds-left: 600
+    # With this many seconds left, full X, Y, Z is shown in the boss bar and announced in chat.
+    full-at-seconds-left: 300
+    # Show the crafter's name in the chat announcement.
+    show-player-name: true
 
-# Recipe format: MATERIAL:amount  (ingredients ritual ke end me inventory se kat te hain)
-# Ingredients sirf main inventory (36 slots) me gine jate hain. Shortcut-able items (blaze rod, gunpowder, TNT, string, golden apple...) jaan boojh ke nahi rakhe.
+# Recipe format: MATERIAL:amount  (ingredients are taken from the inventory when the ritual completes)
+# Only the main inventory (36 slots) is counted. Items that can be obtained too easily through shortcut recipes (blaze rod, gunpowder, TNT, string, golden apple...) are left out on purpose.
 relics:
   ember_heart:
     enabled: true
@@ -37,7 +46,7 @@ relics:
     recipe: [RECOVERY_COMPASS:1, DIAMOND_BLOCK:8, LODESTONE:1, SCULK_SHRIEKER:2, ECHO_SHARD:6]
   phoenix_feather:
     enabled: true
-    # Itni ya isse zyada fall damage ho tabhi feather use hota hai
+    # The feather only triggers on this much fall damage or more
     min-fall-damage: 4.0
     bounce-velocity: 1.1
     recipe: [FEATHER:64, PHANTOM_MEMBRANE:32, GHAST_TEAR:12, HEART_OF_THE_SEA:1, NETHERITE_INGOT:1]
@@ -48,7 +57,7 @@ relics:
     recipe: [PHANTOM_MEMBRANE:32, ENDER_PEARL:16, SHULKER_SHELL:4, ECHO_SHARD:4]
   soul_shard:
     enabled: true
-    # Shard ke alawa itne aur relics maut pe bachte hain
+    # Besides itself, the shard also protects this many other relics on death
     protect-other-relics: 1
     recipe: [NETHERITE_INGOT:2, SOUL_SAND:64, WITHER_SKELETON_SKULL:1, ECHO_SHARD:2, DIAMOND_BLOCK:2]
   blast_charm:
