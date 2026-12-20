@@ -137,6 +137,10 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         m.lore(lore);
         m.setEnchantmentGlintOverride(true);
         m.setMaxStackSize(1);
+        if (getConfig().getBoolean("resource-pack.item-models", false)) {
+            NamespacedKey model = NamespacedKey.fromString("ashenrelics:" + r.id);
+            if (model != null) m.setItemModel(model);
+        }
         m.getPersistentDataContainer().set(keyRelic, PersistentDataType.STRING, r.id);
         if (r == Relic.ASHEN_CROWN) {
             String id = UUID.randomUUID().toString();

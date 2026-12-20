@@ -3,6 +3,11 @@ prefix: "&8[&6Ashen&8] &7"
 # Ek player ke inventory me itne relics hi active rehte hain (Ashen Crown limit me nahi ginta).
 max-relics: 2
 
+resource-pack:
+  # true karne par relic items "ashenrelics:<id>" item model use karte hain.
+  # Sirf tab on karo jab AshenRelics-Pack.zip server pe lagaya ho, warna missing texture dikhega.
+  item-models: false
+
 ritual:
   # Craft ritual itne second chalta hai, beech me hilna nahi hai.
   seconds: 30
