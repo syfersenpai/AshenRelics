@@ -13,6 +13,7 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
+import org.bukkit.block.Block;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.PluginCommand;
@@ -22,6 +23,7 @@ import org.bukkit.entity.ArmorStand;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.CraftingInventory;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -52,17 +54,25 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
 
     public NamespacedKey keyRelic;
     public NamespacedKey keyCrown;
+    public NamespacedKey keyPreview;
     private File dataFile;
     private YamlConfiguration data;
 
     private final Map<UUID, EnumMap<Relic, Long>> cooldowns = new HashMap<>();
     private final Map<UUID, Ritual> rituals = new HashMap<>();
+    private final Map<String, UUID> tableRituals = new HashMap<>();
+    private final Map<UUID, Location> lastTable = new HashMap<>();
     public final Map<UUID, BukkitTask> veiled = new HashMap<>();
     private UUID crownHolder;
 
     private static class Ritual {
         Relic relic;
-        Location start;
+        UUID owner;
+        String ownerName;
+        Location start;          // the crafting table block
+        String tableKey;
+        LinkedHashMap<Material, Integer> ingredients;
+        RitualScene scene;
         BukkitTask task;
         BossBar bar;
         int stage = -1;
@@ -75,6 +85,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         saveDefaultConfig();
         keyRelic = new NamespacedKey(this, "relic");
         keyCrown = new NamespacedKey(this, "crown_id");
+        keyPreview = new NamespacedKey(this, "ritual_preview");
         dataFile = new File(getDataFolder(), "data.yml");
         data = YamlConfiguration.loadConfiguration(dataFile);
         getServer().getPluginManager().registerEvents(new RelicListener(this), this);
@@ -93,7 +104,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             Player p = Bukkit.getPlayer(id);
             if (p != null) endVeil(p);
         }
-        for (UUID id : new ArrayList<>(rituals.keySet())) cancelRitual(id);
+        for (UUID id : new ArrayList<>(rituals.keySet())) endRitual(id, REFUND_OWNER, false);
     }
 
     // ---------------------------------------------------------------- helpers
@@ -158,6 +169,43 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         }
         it.setItemMeta(m);
         return it;
+    }
+
+    /** The fake result shown in the crafting table. It is not a real relic and cannot be taken. */
+    public ItemStack previewItem(Relic r) {
+        ItemStack it = new ItemStack(r.material);
+        ItemMeta m = it.getItemMeta();
+        TextColor col = TextColor.fromHexString(r.hex);
+        m.displayName(Component.text(r.display, col)
+                .decoration(TextDecoration.ITALIC, false)
+                .decoration(TextDecoration.BOLD, true));
+        List<Component> lore = new ArrayList<>();
+        lore.add(Component.text("Click to begin the ritual", NamedTextColor.YELLOW).decoration(TextDecoration.ITALIC, false));
+        lore.add(Component.text("Lasts " + fmt(getConfig().getInt("ritual.seconds", 900)), NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+        lore.add(Component.empty());
+        lore.add(Component.text("Ingredients (used up when it starts):", NamedTextColor.GRAY).decoration(TextDecoration.ITALIC, false));
+        for (Map.Entry<Material, Integer> e : recipe(r).entrySet()) {
+            lore.add(Component.text(" " + e.getValue() + "x " + prettyName(e.getKey()), NamedTextColor.WHITE).decoration(TextDecoration.ITALIC, false));
+        }
+        m.lore(lore);
+        m.setEnchantmentGlintOverride(true);
+        if (getConfig().getBoolean("resource-pack.item-models", false)) {
+            NamespacedKey model = NamespacedKey.fromString("ashenrelics:" + r.id);
+            if (model != null) m.setItemModel(model);
+        }
+        m.getPersistentDataContainer().set(keyPreview, PersistentDataType.STRING, r.id);
+        it.setItemMeta(m);
+        return it;
+    }
+
+    public Relic previewRelic(ItemStack it) {
+        if (it == null || it.getType() == Material.AIR || !it.hasItemMeta()) return null;
+        String id = it.getItemMeta().getPersistentDataContainer().get(keyPreview, PersistentDataType.STRING);
+        return Relic.byId(id);
+    }
+
+    public boolean isPreview(ItemStack it) {
+        return previewRelic(it) != null;
     }
 
     public Relic getRelic(ItemStack it) {
@@ -405,6 +453,10 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                     }
                     ItemStack[] inv = p.getInventory().getContents();
                     for (int i = 0; i < inv.length; i++) {
+                        if (isPreview(inv[i])) {
+                            p.getInventory().setItem(i, null);
+                            continue;
+                        }
                         if (getRelic(inv[i]) != Relic.ASHEN_CROWN) continue;
                         String id = crownIdOf(inv[i]);
                         if (activeCrown == null || !activeCrown.equals(id)) {
@@ -481,20 +533,72 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         }
     }
 
+    // refund modes when a ritual ends
+    private static final int REFUND_CONFIG = 0;
+    private static final int REFUND_OWNER = 1;
+    private static final int NO_REFUND = 2;
+
+    /** Cancels a running ritual. The ingredients go back as set in the config. */
     public void cancelRitual(UUID id) {
-        endRitual(id, false);
+        endRitual(id, REFUND_CONFIG, true);
     }
 
-    private void endRitual(UUID id, boolean completed) {
+    private void endRitual(UUID id, int refund, boolean announce) {
         Ritual r = rituals.remove(id);
         if (r == null) return;
         if (r.task != null) r.task.cancel();
+        if (r.tableKey != null) tableRituals.remove(r.tableKey);
+        if (r.scene != null) r.scene.close(refund == NO_REFUND);
         if (r.bar != null) {
             for (Player o : Bukkit.getOnlinePlayers()) o.hideBossBar(r.bar);
-            if (!completed) {
+            if (announce) {
                 Bukkit.broadcast(c("&7The &6" + r.relic.display + " &7ritual was cancelled."));
             }
         }
+        if (refund != NO_REFUND) refundIngredients(r, refund == REFUND_OWNER);
+    }
+
+    /** Gives the ingredients back: dropped at the crafting table or handed to the crafter. */
+    private void refundIngredients(Ritual r, boolean toOwner) {
+        Player owner = Bukkit.getPlayer(r.owner);
+        boolean give = (toOwner || !getConfig().getBoolean("ritual.drop-ingredients-on-cancel", true))
+                && owner != null && owner.isOnline();
+        Location drop = r.start.clone().add(0.5, 1.2, 0.5);
+        for (Map.Entry<Material, Integer> e : r.ingredients.entrySet()) {
+            int left = e.getValue();
+            int max = Math.max(1, e.getKey().getMaxStackSize());
+            while (left > 0) {
+                int amount = Math.min(left, max);
+                left -= amount;
+                ItemStack stack = new ItemStack(e.getKey(), amount);
+                if (give) {
+                    giveItem(owner, stack);
+                } else {
+                    r.start.getWorld().dropItemNaturally(drop, stack);
+                }
+            }
+        }
+    }
+
+    private static String tableKey(Block b) {
+        return b.getWorld().getUID() + ":" + b.getX() + "," + b.getY() + "," + b.getZ();
+    }
+
+    public boolean isRitualTable(Block b) {
+        return tableRituals.containsKey(tableKey(b));
+    }
+
+    /** Called when a crafting table is broken: a ritual running on it is cancelled. */
+    public void onTableBroken(Block b) {
+        UUID id = tableRituals.get(tableKey(b));
+        if (id == null) return;
+        Player owner = Bukkit.getPlayer(id);
+        cancelRitual(id);
+        if (owner != null) msg(owner, "&cYour ritual table was destroyed!");
+    }
+
+    public void rememberTable(Player p, Block b) {
+        lastTable.put(p.getUniqueId(), b.getLocation());
     }
 
     /** Shows the boss bars of running rituals to a player who just joined. */
@@ -530,6 +634,7 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         rt.bar.progress(Math.max(0f, Math.min(1f, progress)));
         if (stage != rt.stage) {
             rt.stage = stage;
+            if (rt.scene != null && stage > 0) rt.scene.onStage(stage);
             rt.bar.color(stage == 0 ? BossBar.Color.YELLOW : (stage == 1 ? BossBar.Color.PINK : BossBar.Color.RED));
             if (stage == 2) {
                 String who = showName ? "&e" + p.getName() + "&7's " : "&7A ";
@@ -545,38 +650,156 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         endVeil(p);
     }
 
-    private void startRitual(Player p, Relic r) {
+    private static String prettyName(Material m) {
+        StringBuilder sb = new StringBuilder();
+        for (String w : m.name().toLowerCase().split("_")) {
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(w.equals("of") ? w : Character.toUpperCase(w.charAt(0)) + w.substring(1));
+        }
+        return sb.toString();
+    }
+
+    /** Slots (0 to 8) of the 3x3 crafting grid used for n different ingredients. */
+    public static int[] patternFor(int n) {
+        switch (n) {
+            case 1: return new int[]{4};
+            case 2: return new int[]{3, 5};
+            case 3: return new int[]{3, 4, 5};
+            case 4: return new int[]{1, 3, 5, 7};
+            case 5: return new int[]{0, 2, 4, 6, 8};
+            case 6: return new int[]{0, 1, 2, 6, 7, 8};
+            case 7: return new int[]{0, 1, 2, 4, 6, 7, 8};
+            case 8: return new int[]{0, 1, 2, 3, 5, 6, 7, 8};
+            case 9: return new int[]{0, 1, 2, 3, 4, 5, 6, 7, 8};
+            default: return null;
+        }
+    }
+
+    /** Returns the relic whose ritual pattern is laid out in this crafting grid, or null. */
+    public Relic matchRitual(ItemStack[] matrix) {
+        if (matrix == null || matrix.length != 9) return null;
+        for (Relic r : Relic.values()) {
+            if (!enabled(r)) continue;
+            List<Material> mats = new ArrayList<>(recipe(r).keySet());
+            int[] pat = patternFor(mats.size());
+            if (pat == null) continue;
+            Material[] expected = new Material[9];
+            for (int k = 0; k < pat.length; k++) expected[pat[k]] = mats.get(k);
+            boolean ok = true;
+            for (int i = 0; i < 9 && ok; i++) {
+                ItemStack it = matrix[i];
+                boolean empty = it == null || it.getType() == Material.AIR;
+                if (expected[i] == null) {
+                    if (!empty) ok = false;
+                } else if (empty || it.getType() != expected[i] || getRelic(it) != null || isPreview(it)) {
+                    ok = false;
+                }
+            }
+            if (ok) return r;
+        }
+        return null;
+    }
+
+    private Block resolveTable(Player p, CraftingInventory inv) {
+        Location loc = inv.getLocation();
+        if (loc != null && loc.getBlock().getType() == Material.CRAFTING_TABLE) return loc.getBlock();
+        Location last = lastTable.get(p.getUniqueId());
+        if (last != null && last.getWorld() == p.getWorld()
+                && last.getBlock().getType() == Material.CRAFTING_TABLE
+                && last.distance(p.getLocation()) < 8) {
+            return last.getBlock();
+        }
+        return null;
+    }
+
+    /** The player clicked the fake result in a crafting table: take the ingredients and start the ritual. */
+    public void tryStartTableRitual(Player p, Relic r, CraftingInventory inv) {
+        Block table = resolveTable(p, inv);
+        if (table == null) {
+            msg(p, "&cRituals can only be started at a placed crafting table.");
+            return;
+        }
         if (!enabled(r)) {
             msg(p, "&cThis relic is currently disabled.");
             return;
         }
         if (rituals.containsKey(p.getUniqueId())) {
-            msg(p, "&cA ritual is already in progress. &7(/relic cancel)");
+            msg(p, "&cYou already have a ritual in progress.");
+            return;
+        }
+        final String key = tableKey(table);
+        if (tableRituals.containsKey(key)) {
+            msg(p, "&cA ritual is already running on this crafting table.");
             return;
         }
         if (r == Relic.ASHEN_CROWN && crownExists()) {
             msg(p, "&cAn Ashen Crown already exists on the server, a second one cannot be made.");
             return;
         }
-        LinkedHashMap<Material, Integer> rec = recipe(r);
-        if (rec.isEmpty() || !hasAll(p, rec)) {
-            msg(p, "&cYou are missing ingredients. &7/relic recipe " + r.id);
+        final LinkedHashMap<Material, Integer> rec = recipe(r);
+        final List<Material> mats = new ArrayList<>(rec.keySet());
+        final int[] pat = patternFor(mats.size());
+        if (pat == null) {
+            msg(p, "&cThis recipe is misconfigured, it needs 1 to 9 different ingredients.");
             return;
         }
-        final int secs = getConfig().getInt("ritual.seconds", 30);
-        final double maxd = getConfig().getDouble("ritual.max-move-distance", 3.0);
+        // The grid holds 1 of each ingredient, the rest of the amount must be in the inventory.
+        StringBuilder missing = new StringBuilder();
+        for (Material m : mats) {
+            int need = rec.get(m) - 1;
+            int have = count(p, m);
+            if (have < need) {
+                missing.append("&e").append(need - have).append("x &7").append(prettyName(m)).append("&8, ");
+            }
+        }
+        if (missing.length() > 0) {
+            msg(p, "&cYou are missing: " + missing.substring(0, missing.length() - 4));
+            return;
+        }
+
+        // Use up the ingredients: from the inventory and one of each from the grid.
+        for (Material m : mats) take(p, m, rec.get(m) - 1);
+        ItemStack[] grid = inv.getMatrix();
+        for (int k = 0; k < pat.length; k++) {
+            ItemStack it = grid[pat[k]];
+            if (it == null) continue;
+            if (it.getAmount() > 1) {
+                ItemStack rest = it.clone();
+                rest.setAmount(it.getAmount() - 1);
+                grid[pat[k]] = rest;
+            } else {
+                grid[pat[k]] = null;
+            }
+        }
+        inv.setMatrix(grid);
+        inv.setResult(null);
+
         final Ritual rt = new Ritual();
         rt.relic = r;
-        rt.start = p.getLocation().clone();
+        rt.owner = p.getUniqueId();
+        rt.ownerName = p.getName();
+        rt.start = table.getLocation();
+        rt.tableKey = key;
+        rt.ingredients = rec;
+        rt.scene = new RitualScene(this, rt.start, previewItem(r), mats, r.display, r.hex);
+
+        final int secs = getConfig().getInt("ritual.seconds", 900);
+        final double maxd = getConfig().getDouble("ritual.max-move-distance", 8.0);
         final boolean reveal = getConfig().getBoolean("ritual.reveal.enabled", true);
         final int xyAt = getConfig().getInt("ritual.reveal.xy-at-seconds-left", 600);
         final int fullAt = getConfig().getInt("ritual.reveal.full-at-seconds-left", 300);
         final boolean showName = getConfig().getBoolean("ritual.reveal.show-player-name", true);
+        final Location tableCenter = rt.start.clone().add(0.5, 0.5, 0.5);
         if (reveal) {
             rt.bar = BossBar.bossBar(c("&6&l" + r.display + " ritual"), 1.0f, BossBar.Color.YELLOW, BossBar.Overlay.PROGRESS);
             for (Player o : Bukkit.getOnlinePlayers()) o.showBossBar(rt.bar);
         }
-        msg(p, "&6" + r.display + " &7ritual started! Stand still for &e" + fmt(secs) + "&7.");
+        rituals.put(p.getUniqueId(), rt);
+        tableRituals.put(key, p.getUniqueId());
+        msg(p, "&6" + r.display + " &7ritual started! Stay within &e" + (int) maxd
+                + " &7blocks of the crafting table for &e" + fmt(secs) + "&7.");
+        Bukkit.getScheduler().runTask(this, () -> p.closeInventory());
+
         rt.task = new BukkitRunnable() {
             int left = secs;
 
@@ -586,49 +809,66 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                     cancelRitual(p.getUniqueId());
                     return;
                 }
-                Location l = p.getLocation();
-                if (l.getWorld() != rt.start.getWorld() || l.distance(rt.start) > maxd) {
-                    msg(p, "&cYou moved too far, the ritual was cancelled.");
+                if (rt.start.getBlock().getType() != Material.CRAFTING_TABLE) {
+                    msg(p, "&cThe crafting table is gone, the ritual was cancelled.");
                     cancelRitual(p.getUniqueId());
                     return;
                 }
-                for (int i = 0; i < 12; i++) {
-                    double a = 2 * Math.PI * i / 12.0 + left * 0.4;
-                    Location pl = l.clone().add(Math.cos(a) * 1.5, 0.3 + (secs - left) * 0.02 % 1.8, Math.sin(a) * 1.5);
-                    l.getWorld().spawnParticle(Particle.SOUL_FIRE_FLAME, pl, 1, 0, 0, 0, 0);
-                }
-                if (rt.bar != null) updateRitualBar(p, rt, left, secs, xyAt, fullAt, showName);
-                if (left <= 0) {
-                    finishRitual(p, rt.relic);
+                Location l = p.getLocation();
+                if (l.getWorld() != tableCenter.getWorld() || l.distance(tableCenter) > maxd) {
+                    msg(p, "&cYou walked too far from the crafting table, the ritual was cancelled.");
+                    cancelRitual(p.getUniqueId());
                     return;
                 }
-                p.sendActionBar(c("&6Ritual: &e" + fmt(left)));
+                String t = fmt(left);
+                rt.scene.update(t, secs <= 0 ? 0f : (float) left / secs);
+                if (rt.bar != null) updateRitualBar(p, rt, left, secs, xyAt, fullAt, showName);
+                if (left <= 0) {
+                    finishRitual(p, rt);
+                    return;
+                }
+                p.sendActionBar(c("&6Ritual: &e" + t));
                 left--;
             }
         }.runTaskTimer(this, 0L, 20L);
-        rituals.put(p.getUniqueId(), rt);
     }
 
-    private void finishRitual(Player p, Relic r) {
-        endRitual(p.getUniqueId(), true);
-        LinkedHashMap<Material, Integer> rec = recipe(r);
+    private void finishRitual(Player p, Ritual rt) {
+        Relic r = rt.relic;
         if (r == Relic.ASHEN_CROWN && crownExists()) {
-            msg(p, "&cSomeone just created the Ashen Crown. Ritual failed.");
+            msg(p, "&cSomeone just created the Ashen Crown. Your ingredients were returned.");
+            endRitual(p.getUniqueId(), REFUND_OWNER, false);
             return;
         }
-        if (!hasAll(p, rec)) {
-            msg(p, "&cYou no longer have all the ingredients. Ritual failed.");
-            return;
-        }
-        for (Map.Entry<Material, Integer> e : rec.entrySet()) take(p, e.getKey(), e.getValue());
+        endRitual(p.getUniqueId(), NO_REFUND, false);
         giveItem(p, createItem(r));
-        p.getWorld().spawnParticle(Particle.TOTEM_OF_UNDYING, p.getLocation().add(0, 1, 0), 60, 0.5, 0.8, 0.5, 0.3);
-        p.getWorld().playSound(p.getLocation(), Sound.ENTITY_ENDER_DRAGON_GROWL, 0.6f, 1.4f);
         if (getConfig().getBoolean("ritual.broadcast-craft", true)) {
             Bukkit.broadcast(c("&6" + p.getName() + " &7forged the &e" + r.display + " &7through a ritual!"));
         } else {
             msg(p, "&a" + r.display + " has been forged!");
         }
+    }
+
+    private void printRecipe(CommandSender s, Relic r) {
+        LinkedHashMap<Material, Integer> rec = recipe(r);
+        List<Material> mats = new ArrayList<>(rec.keySet());
+        int[] pat = patternFor(mats.size());
+        msg(s, "&6" + r.display + " &7ritual recipe (crafting table):");
+        if (pat == null) {
+            s.sendMessage(c(" &cThis recipe is misconfigured."));
+            return;
+        }
+        String[] cell = new String[9];
+        for (int i = 0; i < 9; i++) cell[i] = "&8[ ]";
+        for (int k = 0; k < pat.length; k++) cell[pat[k]] = "&e[" + (k + 1) + "]";
+        for (int row = 0; row < 3; row++) {
+            s.sendMessage(c("   " + cell[row * 3] + " " + cell[row * 3 + 1] + " " + cell[row * 3 + 2]));
+        }
+        for (int k = 0; k < mats.size(); k++) {
+            s.sendMessage(c(" &e" + (k + 1) + " &8= &f" + rec.get(mats.get(k)) + "x &7" + prettyName(mats.get(k))));
+        }
+        s.sendMessage(c("&7Place 1 of each in the grid, keep the rest in your inventory, then click the result."));
+        s.sendMessage(c("&7Ritual time: &e" + fmt(getConfig().getInt("ritual.seconds", 900))));
     }
 
     // ---------------------------------------------------------------- commands
@@ -648,13 +888,12 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
     private void help(CommandSender s) {
         msg(s, "&6Ashen Relics &7commands:");
         s.sendMessage(c("&e/relic list &7- list all relics"));
-        s.sendMessage(c("&e/relic recipe <relic> &7- ritual ingredients"));
-        s.sendMessage(c("&e/relic craft <relic> &7- start the ritual"));
-        s.sendMessage(c("&e/relic cancel &7- cancel your ritual"));
+        s.sendMessage(c("&e/relic recipe <relic> &7- crafting table pattern and ingredients"));
         s.sendMessage(c("&e/relic crown &7- who holds the Crown"));
+        s.sendMessage(c("&7Relics are crafted at a crafting table, there is no craft command."));
         if (s.hasPermission("ashenrelics.admin")) {
             s.sendMessage(c("&c/relic give <player> <relic>"));
-            s.sendMessage(c("&c/relic reload  /relic resetcrown"));
+            s.sendMessage(c("&c/relic cancel <player>  /relic reload  /relic resetcrown"));
         }
     }
 
@@ -677,33 +916,27 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                     msg(s, "&cUse: /relic recipe <relic>");
                     return true;
                 }
-                Relic r = Relic.byId(a[1]);
-                msg(s, "&6" + r.display + " &7ritual ingredients:");
-                for (Map.Entry<Material, Integer> e : recipe(r).entrySet()) {
-                    s.sendMessage(c(" &e" + e.getValue() + "x &7" + e.getKey().name()));
-                }
+                printRecipe(s, Relic.byId(a[1]));
             }
             case "craft" -> {
-                if (!(s instanceof Player)) {
-                    msg(s, "&cOnly players can use this.");
-                    return true;
-                }
-                if (a.length < 2 || Relic.byId(a[1]) == null) {
-                    msg(s, "&cUse: /relic craft <relic>");
-                    return true;
-                }
-                startRitual((Player) s, Relic.byId(a[1]));
+                msg(s, "&7Relics are crafted at a crafting table now. See &e/relic recipe <relic>&7.");
             }
             case "cancel" -> {
-                if (s instanceof Player) {
-                    Player p = (Player) s;
-                    if (rituals.containsKey(p.getUniqueId())) {
-                        cancelRitual(p.getUniqueId());
-                        msg(p, "&cRitual cancelled.");
-                    } else {
-                        msg(p, "&7You have no ritual in progress.");
-                    }
+                if (!s.hasPermission("ashenrelics.admin")) {
+                    msg(s, "&cYou do not have permission.");
+                    return true;
                 }
+                if (a.length < 2) {
+                    msg(s, "&cUse: /relic cancel <player>");
+                    return true;
+                }
+                Player t = Bukkit.getPlayerExact(a[1]);
+                if (t == null || !rituals.containsKey(t.getUniqueId())) {
+                    msg(s, "&7That player has no ritual in progress.");
+                    return true;
+                }
+                cancelRitual(t.getUniqueId());
+                msg(s, "&aRitual cancelled.");
             }
             case "crown" -> {
                 if (crownHolder == null) {
@@ -758,14 +991,14 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
     public List<String> onTabComplete(CommandSender s, Command c, String l, String[] a) {
         boolean admin = s.hasPermission("ashenrelics.admin");
         if (a.length == 1) {
-            List<String> base = new ArrayList<>(List.of("list", "recipe", "craft", "cancel", "crown"));
-            if (admin) base.addAll(List.of("give", "reload", "resetcrown"));
+            List<String> base = new ArrayList<>(List.of("list", "recipe", "crown"));
+            if (admin) base.addAll(List.of("give", "cancel", "reload", "resetcrown"));
             return filter(base, a[0]);
         }
         if (a.length == 2) {
             String sub = a[0].toLowerCase();
-            if (sub.equals("recipe") || sub.equals("craft")) return filter(ids(), a[1]);
-            if (sub.equals("give") && admin) {
+            if (sub.equals("recipe")) return filter(ids(), a[1]);
+            if ((sub.equals("give") || sub.equals("cancel")) && admin) {
                 List<String> names = new ArrayList<>();
                 for (Player p : Bukkit.getOnlinePlayers()) names.add(p.getName());
                 return filter(names, a[1]);

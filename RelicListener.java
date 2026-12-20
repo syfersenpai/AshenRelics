@@ -1,10 +1,12 @@
 package com.ashen.relics;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Material;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
 import org.bukkit.attribute.Attribute;
 import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
@@ -13,14 +15,23 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.block.Action;
+import org.bukkit.event.block.BlockBreakEvent;
+import org.bukkit.event.block.BlockExplodeEvent;
+import org.bukkit.event.block.BlockPistonExtendEvent;
+import org.bukkit.event.block.BlockPistonRetractEvent;
 import org.bukkit.event.entity.EntityDamageByEntityEvent;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.entity.EntityExplodeEvent;
 import org.bukkit.event.entity.ItemSpawnEvent;
 import org.bukkit.event.entity.PlayerDeathEvent;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.event.inventory.PrepareItemCraftEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.player.PlayerRespawnEvent;
+import org.bukkit.inventory.CraftingInventory;
 import org.bukkit.inventory.EquipmentSlot;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.potion.PotionEffect;
@@ -48,6 +59,10 @@ public final class RelicListener implements Listener {
         if (e.getHand() != EquipmentSlot.HAND) return;
         Action a = e.getAction();
         if (a != Action.RIGHT_CLICK_AIR && a != Action.RIGHT_CLICK_BLOCK) return;
+        if (a == Action.RIGHT_CLICK_BLOCK && e.getClickedBlock() != null
+                && e.getClickedBlock().getType() == Material.CRAFTING_TABLE) {
+            pl.rememberTable(e.getPlayer(), e.getClickedBlock());
+        }
         Player p = e.getPlayer();
         Relic r = pl.getRelic(p.getInventory().getItemInMainHand());
         if (r == null) return;
@@ -165,6 +180,65 @@ public final class RelicListener implements Listener {
     }
 
     // ---- Crown on the ground: never despawns
+
+    // ---- Ritual at the crafting table
+
+    /** Shows the fake ritual result when the right ingredients are laid out in the grid. */
+    @EventHandler
+    public void onPrepareCraft(PrepareItemCraftEvent e) {
+        CraftingInventory inv = e.getInventory();
+        Relic r = pl.matchRitual(inv.getMatrix());
+        if (r != null) inv.setResult(pl.previewItem(r));
+    }
+
+    /** Clicking the fake result starts the ritual instead of giving an item. */
+    @EventHandler(priority = EventPriority.HIGH)
+    public void onResultClick(InventoryClickEvent e) {
+        if (!(e.getInventory() instanceof CraftingInventory)) return;
+        if (e.getSlotType() != InventoryType.SlotType.RESULT) return;
+        Relic r = pl.previewRelic(e.getCurrentItem());
+        if (r == null) return;
+        e.setCancelled(true);
+        if (!(e.getWhoClicked() instanceof Player)) return;
+        Player p = (Player) e.getWhoClicked();
+        pl.tryStartTableRitual(p, r, (CraftingInventory) e.getInventory());
+        p.updateInventory();
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBreak(BlockBreakEvent e) {
+        pl.onTableBroken(e.getBlock());
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onEntityExplode(EntityExplodeEvent e) {
+        e.blockList().removeIf(pl::isRitualTable);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onBlockExplode(BlockExplodeEvent e) {
+        e.blockList().removeIf(pl::isRitualTable);
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPistonExtend(BlockPistonExtendEvent e) {
+        for (Block b : e.getBlocks()) {
+            if (pl.isRitualTable(b)) {
+                e.setCancelled(true);
+                return;
+            }
+        }
+    }
+
+    @EventHandler(ignoreCancelled = true)
+    public void onPistonRetract(BlockPistonRetractEvent e) {
+        for (Block b : e.getBlocks()) {
+            if (pl.isRitualTable(b)) {
+                e.setCancelled(true);
+                return;
+            }
+        }
+    }
 
     @EventHandler
     public void onItemSpawn(ItemSpawnEvent e) {

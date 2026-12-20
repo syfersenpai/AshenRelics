@@ -9,9 +9,13 @@ resource-pack:
   item-models: false
 
 ritual:
-  # The craft ritual lasts this many seconds. Players must stand still.
+  # The ritual lasts this many seconds. It runs on top of the crafting table.
   seconds: 900
-  max-move-distance: 3
+  # How far (in blocks) the crafter may walk away from the crafting table before the ritual is cancelled.
+  max-move-distance: 8
+  # When a ritual is cancelled, the ingredients drop at the crafting table (true)
+  # or go back to the crafter (false).
+  drop-ingredients-on-cancel: true
   broadcast-craft: true
   # Location reveal while a ritual runs. Everyone online sees a boss bar.
   reveal:
@@ -23,7 +27,10 @@ ritual:
     # Show the crafter's name in the chat announcement.
     show-player-name: true
 
-# Recipe format: MATERIAL:amount  (ingredients are taken from the inventory when the ritual completes)
+# Relics are crafted at a crafting table. Put 1 of each ingredient in the grid in the pattern
+# that the order of the list below gives (see /relic recipe <relic>), keep the rest of the amount
+# in your inventory and click the result. The ingredients are used up when the ritual starts.
+# Recipe format: MATERIAL:amount  (1 to 9 different materials per relic)
 # Only the main inventory (36 slots) is counted. Items that can be obtained too easily through shortcut recipes (blaze rod, gunpowder, TNT, string, golden apple...) are left out on purpose.
 relics:
   ember_heart:
