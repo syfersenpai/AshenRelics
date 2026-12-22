@@ -37,6 +37,7 @@ import org.bukkit.util.Vector;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -46,6 +47,9 @@ import java.util.Map;
 import java.util.UUID;
 
 public final class AshenRelics extends JavaPlugin implements TabExecutor {
+
+    /** Fixed id of the relic resource pack, so a changed url or sha1 replaces the old pack on the client. */
+    public static final UUID PACK_ID = UUID.nameUUIDFromBytes("ashenrelics-pack".getBytes(StandardCharsets.UTF_8));
 
     private static final String[] ARROWS = {"⬆", "⬈", "➡", "⬊", "⬇", "⬋", "⬅", "⬉"};
     private static final EquipmentSlot[] SLOTS = {
@@ -254,6 +258,31 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             }
         }
         return false;
+    }
+
+    public String packUrl() {
+        String u = getConfig().getString("resource-pack.url", "");
+        return u == null ? "" : u.trim();
+    }
+
+    /** Sends the relic resource pack from resource-pack.url (with its sha1) to a player. */
+    public void sendPack(Player p) {
+        String url = packUrl();
+        if (url.isEmpty()) return;
+        String sha = getConfig().getString("resource-pack.sha1", "");
+        byte[] hash = null;
+        if (sha != null && sha.trim().length() == 40) {
+            String h = sha.trim();
+            byte[] b = new byte[20];
+            try {
+                for (int i = 0; i < 20; i++) b[i] = (byte) Integer.parseInt(h.substring(i * 2, i * 2 + 2), 16);
+                hash = b;
+            } catch (NumberFormatException ex) {
+                getLogger().warning("resource-pack.sha1 is not a valid sha1, sending the pack without a hash.");
+            }
+        }
+        boolean force = getConfig().getBoolean("resource-pack.required", false);
+        p.setResourcePack(PACK_ID, url, hash, c("&6Ashen SMP &7relic textures"), force);
     }
 
     public void giveItem(Player p, ItemStack item) {
@@ -743,32 +772,41 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
             msg(p, "&cThis recipe is misconfigured, it needs 1 to 9 different ingredients.");
             return;
         }
-        // The grid holds 1 of each ingredient, the rest of the amount must be in the inventory.
+        // Ingredients count from the crafting grid and from the inventory together.
+        ItemStack[] grid = inv.getMatrix();
+        int[] inGrid = new int[mats.size()];
         StringBuilder missing = new StringBuilder();
-        for (Material m : mats) {
-            int need = rec.get(m) - 1;
-            int have = count(p, m);
+        for (int k = 0; k < mats.size(); k++) {
+            Material m = mats.get(k);
+            ItemStack gi = grid[pat[k]];
+            inGrid[k] = gi == null ? 0 : gi.getAmount();
+            int need = rec.get(m);
+            int have = inGrid[k] + count(p, m);
             if (have < need) {
                 missing.append("&e").append(need - have).append("x &7").append(prettyName(m)).append("&8, ");
             }
         }
         if (missing.length() > 0) {
             msg(p, "&cYou are missing: " + missing.substring(0, missing.length() - 4));
+            msg(p, "&7The crafting grid and your inventory both count. See &e/relic recipe " + r.id + "&7.");
             return;
         }
 
-        // Use up the ingredients: from the inventory and one of each from the grid.
-        for (Material m : mats) take(p, m, rec.get(m) - 1);
-        ItemStack[] grid = inv.getMatrix();
-        for (int k = 0; k < pat.length; k++) {
-            ItemStack it = grid[pat[k]];
-            if (it == null) continue;
-            if (it.getAmount() > 1) {
-                ItemStack rest = it.clone();
-                rest.setAmount(it.getAmount() - 1);
-                grid[pat[k]] = rest;
-            } else {
-                grid[pat[k]] = null;
+        // Use up the ingredients: first from the grid, then from the inventory.
+        for (int k = 0; k < mats.size(); k++) {
+            Material m = mats.get(k);
+            int need = rec.get(m);
+            int fromGrid = Math.min(inGrid[k], need);
+            take(p, m, need - fromGrid);
+            ItemStack gi = grid[pat[k]];
+            if (gi != null) {
+                if (gi.getAmount() > fromGrid) {
+                    ItemStack rest = gi.clone();
+                    rest.setAmount(gi.getAmount() - fromGrid);
+                    grid[pat[k]] = rest;
+                } else {
+                    grid[pat[k]] = null;
+                }
             }
         }
         inv.setMatrix(grid);
@@ -867,7 +905,8 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         for (int k = 0; k < mats.size(); k++) {
             s.sendMessage(c(" &e" + (k + 1) + " &8= &f" + rec.get(mats.get(k)) + "x &7" + prettyName(mats.get(k))));
         }
-        s.sendMessage(c("&7Place 1 of each in the grid, keep the rest in your inventory, then click the result."));
+        s.sendMessage(c("&7Put the ingredients in the grid as shown (at least 1 of each, whole stacks are fine)."));
+        s.sendMessage(c("&7Whatever does not fit can stay in your inventory. Then click the result."));
         s.sendMessage(c("&7Ritual time: &e" + fmt(getConfig().getInt("ritual.seconds", 900))));
     }
 
@@ -890,10 +929,11 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
         s.sendMessage(c("&e/relic list &7- list all relics"));
         s.sendMessage(c("&e/relic recipe <relic> &7- crafting table pattern and ingredients"));
         s.sendMessage(c("&e/relic crown &7- who holds the Crown"));
+        s.sendMessage(c("&e/relic pack &7- (re)load the relic texture pack"));
         s.sendMessage(c("&7Relics are crafted at a crafting table, there is no craft command."));
         if (s.hasPermission("ashenrelics.admin")) {
             s.sendMessage(c("&c/relic give <player> <relic>"));
-            s.sendMessage(c("&c/relic cancel <player>  /relic reload  /relic resetcrown"));
+            s.sendMessage(c("&c/relic cancel <player>  /relic reload  /relic resetcrown  /relic info"));
         }
     }
 
@@ -937,6 +977,38 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
                 }
                 cancelRitual(t.getUniqueId());
                 msg(s, "&aRitual cancelled.");
+            }
+            case "pack" -> {
+                if (!(s instanceof Player)) {
+                    msg(s, "&cOnly players can use this.");
+                    return true;
+                }
+                if (packUrl().isEmpty()) {
+                    msg(s, "&cNo resource pack url is set in config.yml (resource-pack.url).");
+                    return true;
+                }
+                sendPack((Player) s);
+                msg(s, "&7Sending the Ashen relic texture pack...");
+            }
+            case "info" -> {
+                if (!s.hasPermission("ashenrelics.admin")) {
+                    msg(s, "&cYou do not have permission.");
+                    return true;
+                }
+                msg(s, "&6Texture pack info:");
+                s.sendMessage(c(" &7item-models: &e" + getConfig().getBoolean("resource-pack.item-models", false)));
+                s.sendMessage(c(" &7send-on-join: &e" + getConfig().getBoolean("resource-pack.send-on-join", false)));
+                s.sendMessage(c(" &7pack url set: &e" + !packUrl().isEmpty()));
+                if (s instanceof Player) {
+                    ItemStack held = ((Player) s).getInventory().getItemInMainHand();
+                    Relic hr = getRelic(held);
+                    String model = "none";
+                    if (held != null && held.hasItemMeta()) {
+                        NamespacedKey k = held.getItemMeta().getItemModel();
+                        if (k != null) model = k.toString();
+                    }
+                    s.sendMessage(c(" &7held item: &e" + (hr == null ? "not a relic" : hr.display) + " &7| item model: &e" + model));
+                }
             }
             case "crown" -> {
                 if (crownHolder == null) {
@@ -991,8 +1063,8 @@ public final class AshenRelics extends JavaPlugin implements TabExecutor {
     public List<String> onTabComplete(CommandSender s, Command c, String l, String[] a) {
         boolean admin = s.hasPermission("ashenrelics.admin");
         if (a.length == 1) {
-            List<String> base = new ArrayList<>(List.of("list", "recipe", "crown"));
-            if (admin) base.addAll(List.of("give", "cancel", "reload", "resetcrown"));
+            List<String> base = new ArrayList<>(List.of("list", "recipe", "crown", "pack"));
+            if (admin) base.addAll(List.of("give", "cancel", "reload", "resetcrown", "info"));
             return filter(base, a[0]);
         }
         if (a.length == 2) {
